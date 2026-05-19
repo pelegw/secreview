@@ -1,0 +1,15 @@
+# Qwen2.5-Coder family (7B/14B/32B Instruct).
+# Native OpenAI-style tool calling via Ollama/vLLM Hermes template.
+
+name = "qwen2.5-coder"
+tool_call_style = "native_json"
+temperature = 0.0
+max_completion_tokens = 4096
+stop_tokens = []
+inject_tool_schema_in_system = false
+system_prompt_extra = """
+You are an expert security code reviewer. Be concise. When you find a
+vulnerability, prefer recording it via the record_finding tool rather than
+describing it in prose. Use the most specific [line_start, line_end] range
+that demonstrates the bug.
+"""

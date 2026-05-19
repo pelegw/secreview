@@ -1,0 +1,133 @@
+# secreview configuration. Copy to secreview.toml and edit.
+
+[inference]
+# Which backend to use. Two options:
+#   "openai_compat" — Ollama, vLLM, llama.cpp, LM Studio, TGI (default)
+#   "anthropic"     — Claude via the Anthropic Messages API
+provider = "openai_compat"
+
+# For openai_compat: OpenAI-compatible endpoint. Examples:
+#   Ollama:    http://localhost:11434/v1
+#   vLLM:      http://localhost:8000/v1
+#   llama.cpp: http://localhost:8080/v1
+#
+# For anthropic: "https://api.anthropic.com"
+base_url = "http://localhost:11434/v1"
+
+# For openai_compat: ignored by local servers (kept for SDK compatibility).
+# For anthropic: leave at "local" and set ANTHROPIC_API_KEY in env. Real
+# keys do not belong in this file.
+api_key = "local"
+
+# Env var to read the API key from when api_key above is the default
+# sentinel "local". Only used by the anthropic provider.
+api_key_env = "ANTHROPIC_API_KEY"
+
+# Block any HTTP request to a host other than the one in base_url. Default
+# true. The guard adapts to base_url — if you set it to api.anthropic.com,
+# that becomes the single allowed host.
+strict_local = true
+
+[reviewer]
+# Model id as exposed by your inference server.
+model = "qwen2.5-coder:32b-instruct-q4_K_M"
+# Path to the profile TOML (in src/secreview/provider/profiles/, or absolute).
+profile = "qwen2.5-coder"
+turn_budget = 40
+
+[proofreader]
+# Use a different model family to reduce rubber-stamping.
+model = "deepseek-coder-v2:16b"
+profile = "deepseek-v2"
+turn_budget = 15
+
+[scope]
+# Gitignore-style globs, evaluated relative to --repo root.
+# The exclude list is load-bearing on big repos — without it the agent will
+# burn turns walking node_modules/, dist/, vendored deps, and lockfiles.
+#
+# include defaults to ["**"] (everything in). The list below restricts to
+# source code; remove or extend for your repo's stack.
+include = [
+    "**/*.py",
+    "**/*.js",
+    "**/*.ts",
+    "**/*.tsx",
+    "**/*.jsx",
+    "**/*.go",
+    "**/*.rs",
+    "**/*.java",
+    "**/*.kt",
+    "**/*.rb",
+    "**/*.php",
+    "**/*.c",
+    "**/*.h",
+    "**/*.cpp",
+    "**/*.hpp",
+    "**/*.cs",
+    "**/*.swift",
+    "**/*.sql",
+]
+exclude = [
+    # Dependencies (huge, generated, not your code).
+    "**/node_modules/**",
+    "**/vendor/**",
+    "**/.venv/**",
+    "**/venv/**",
+    "**/site-packages/**",
+    "**/target/**",      # rust
+    "**/build/**",
+    "**/dist/**",
+    "**/.gradle/**",
+    "**/.m2/**",
+    # Generated / minified / bundled.
+    "**/*.min.js",
+    "**/*.bundle.js",
+    "**/generated/**",
+    "**/__generated__/**",
+    "**/migrations/**",  # django/rails autogen
+    "**/*.pb.go",        # protoc go
+    "**/*.pb.py",        # protoc python
+    "**/*_pb2.py",       # protoc python
+    # Lockfiles and large blobs.
+    "**/package-lock.json",
+    "**/yarn.lock",
+    "**/pnpm-lock.yaml",
+    "**/Gemfile.lock",
+    "**/poetry.lock",
+    "**/uv.lock",
+    "**/Cargo.lock",
+    "**/go.sum",
+    # Test data and fixtures (review prod code, not test inputs).
+    "**/fixtures/**",
+    "**/testdata/**",
+    "**/__snapshots__/**",
+]
+
+[output]
+sarif = "secreview.sarif"
+min_severity = "low"  # low | medium | high | critical
+
+# ----------------------------------------------------------------------------
+# Example: using Claude via the Anthropic API
+# ----------------------------------------------------------------------------
+# Set ANTHROPIC_API_KEY in your environment first. Then swap the sections
+# above for these. Mixing a Claude reviewer with a Sonnet proofreader (or
+# vice versa) is a decorrelation move — different model versions reduce
+# the proofreader's "rubber-stamp my own reviewer" risk.
+#
+# [inference]
+# provider = "anthropic"
+# base_url = "https://api.anthropic.com"
+# api_key = "local"            # leave as default; ANTHROPIC_API_KEY is read from env
+# strict_local = true          # guard allows api.anthropic.com, blocks everything else
+#
+# [reviewer]
+# model = "claude-opus-4-7"
+# profile = "claude-opus-4-7"
+# turn_budget = 40
+#
+# [proofreader]
+# model = "claude-sonnet-4-6"
+# profile = "claude-sonnet-4-6"
+# turn_budget = 15

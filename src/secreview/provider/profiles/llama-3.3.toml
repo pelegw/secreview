@@ -1,0 +1,13 @@
+# Llama 3.3 70B Instruct. Native tool calling per the Llama 3.3 chat template.
+
+name = "llama-3.3"
+tool_call_style = "native_json"
+temperature = 0.0
+max_completion_tokens = 4096
+# Llama models sometimes emit the `<|eot_id|>` marker as text under stress.
+stop_tokens = ["<|eot_id|>"]
+inject_tool_schema_in_system = false
+system_prompt_extra = """
+You are an expert security code reviewer. Use the provided tools to navigate
+the codebase. Prefer record_finding over prose when you have evidence.
+"""

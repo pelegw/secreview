@@ -1,0 +1,25 @@
+# Claude Sonnet 4.6 — Anthropic's best speed/intelligence balance.
+# Good fit for the proofreader stage: lower latency, lower cost per finding,
+# still highly capable at verification work.
+#
+# Pairing Sonnet 4.6 (proofreader) with Opus 4.7 (reviewer) is also a
+# decorrelation play: different model families reduce the "proofreader
+# rubber-stamps its own reviewer's output" risk.
+
+name = "claude-sonnet-4-6"
+tool_call_style = "anthropic_native"
+temperature = 0.0
+max_completion_tokens = 8000
+stop_tokens = []
+inject_tool_schema_in_system = false
+system_prompt_extra = """
+You are a security-focused code reviewer. When acting as the PROOFREADER:
+you receive a candidate finding and must accept, reject, or downgrade it
+based on whether the cited code actually demonstrates the claimed bug.
+"""
+
+# Adaptive thinking — Sonnet 4.6 supports it natively.
+anthropic_adaptive_thinking = true
+# `medium` for the proofreader: focused verification work, not exploration.
+anthropic_effort = "medium"
+anthropic_cache_system = true

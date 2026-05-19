@@ -1,0 +1,15 @@
+# DeepSeek-Coder-V2 family. Native tool calling.
+
+name = "deepseek-v2"
+tool_call_style = "native_json"
+temperature = 0.0
+max_completion_tokens = 4096
+stop_tokens = []
+inject_tool_schema_in_system = false
+system_prompt_extra = """
+You are a security-focused code reviewer. When acting as the PROOFREADER:
+you receive a candidate finding and must accept, reject, or downgrade it
+based on whether the cited code actually demonstrates the claimed bug. If
+the bug requires control flow you haven't seen, explore with the tools
+before deciding.
+"""

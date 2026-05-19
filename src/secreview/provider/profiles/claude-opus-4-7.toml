@@ -1,0 +1,31 @@
+# Claude Opus 4.7 — Anthropic's most capable model.
+# Default for the reviewer stage: thorough exploration, high effort.
+# Tool calling is native via the Anthropic Messages API.
+
+name = "claude-opus-4-7"
+tool_call_style = "anthropic_native"
+# Anthropic API: temperature/top_p/top_k were removed on Opus 4.7. We omit
+# the field entirely (the provider only sends `temperature` when > 0).
+temperature = 0.0
+# Headroom for thinking + tool-call output. 16K is comfortable; bump higher
+# if you see truncated output.
+max_completion_tokens = 16000
+stop_tokens = []
+inject_tool_schema_in_system = false
+system_prompt_extra = """
+You are an expert security code reviewer. Be concise. When you find a
+vulnerability, prefer recording it via the record_finding tool rather than
+describing it in prose. Use the most specific [line_start, line_end] range
+that demonstrates the bug.
+"""
+
+# Adaptive thinking is the only supported mode on Opus 4.7 — Claude decides
+# when and how much to think per turn.
+anthropic_adaptive_thinking = true
+# `xhigh` is the best setting for coding and agentic use cases on 4.7 (per
+# Anthropic guidance). Drop to `high` if you want a bit less token spend.
+anthropic_effort = "xhigh"
+# Cache the system block (and tools, by render order) — the system prompt
+# and tool schemas are identical across every turn within a stage, so this
+# is the highest-leverage caching breakpoint we can place.
+anthropic_cache_system = true
