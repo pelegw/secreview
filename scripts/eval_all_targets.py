@@ -112,6 +112,33 @@ TARGETS: list[dict[str, Any]] = [
         "proofreader_budget": 10,
         "max_files": None,
     },
+    {
+        "name": "cpp",
+        "language": "C++",
+        "repo": "/home/peleg/security-scanners-benchmark-master/cpp",
+        "include": ["**/*.cpp", "**/*.cc", "**/*.cxx", "**/*.hpp", "**/*.h"],
+        "exclude": ["**/build/**", "**/cmake-build*/**", "**/tools/**"],
+        "section_budget": 12,
+        "proofreader_budget": 10,
+        "max_files": None,
+    },
+    {
+        "name": "java-spring",
+        "language": "Java/Spring Boot",
+        "repo": "/home/peleg/security-scanners-benchmark-master/java-spring",
+        "include": ["**/*.java", "**/*.html", "**/application*.properties"],
+        "exclude": [
+            "**/test/**",
+            "**/*Tests.java",
+            "**/build/**",
+            "**/.gradle/**",
+            "**/gradle/wrapper/**",
+            "**/images/**",
+        ],
+        "section_budget": 12,
+        "proofreader_budget": 10,
+        "max_files": None,
+    },
 ]
 
 
@@ -148,7 +175,9 @@ class _Logger:
 
 
 class _CountingRecorder:
-    """Wraps RecordingProvider, adds per-call counters for the summary."""
+    """Wraps RecordingProvider, adds per-call counters for the summary —
+    tool-call shape, turn latency, and (new) token usage + server-side
+    timings broken out per call."""
 
     def __init__(self, inner: RecordingProvider) -> None:
         self._inner = inner
@@ -156,23 +185,44 @@ class _CountingRecorder:
         self.tool_calls_known: Counter[str] = Counter()
         self.tool_calls_unknown = 0
         self.turn_latencies_ms: list[float] = []
-        self._known_tool_names: set[str] = set()
+        # Token + timing aggregates. Keys are summed across calls; we
+        # accept whatever keys the provider sets, so this scales with
+        # whatever the server reports (Anthropic adds cache_*_input_tokens,
+        # llama.cpp adds prompt_n/predicted_n, etc.).
+        self.usage_totals: Counter[str] = Counter()
+        self.timings_totals: Counter[str] = Counter()
+        self.usage_calls_with_data = 0
+        self.timings_calls_with_data = 0
 
     @property
     def records(self) -> list[dict[str, Any]]:
         return self._inner.records
 
     async def complete(self, **kwargs: Any) -> Message:
-        self._known_tool_names = {t.name for t in kwargs["tools"]}
+        # Snapshot the known tool names BEFORE awaiting. Under concurrency
+        # (>1 in-flight `complete` calls) the recorder is shared, so we
+        # mustn't park request-specific state on `self` across the await
+        # boundary — the other in-flight call would clobber it.
+        known_tool_names = {t.name for t in kwargs["tools"]}
         t0 = time.perf_counter()
         msg = await self._inner.complete(**kwargs)
         self.turn_latencies_ms.append((time.perf_counter() - t0) * 1000)
         for tc in msg.tool_calls:
             self.tool_calls_total += 1
-            if tc.name in self._known_tool_names:
+            if tc.name in known_tool_names:
                 self.tool_calls_known[tc.name] += 1
             else:
                 self.tool_calls_unknown += 1
+        if msg.usage:
+            self.usage_calls_with_data += 1
+            for k, v in msg.usage.items():
+                if isinstance(v, (int, float)):
+                    self.usage_totals[k] += v
+        if msg.timings:
+            self.timings_calls_with_data += 1
+            for k, v in msg.timings.items():
+                if isinstance(v, (int, float)):
+                    self.timings_totals[k] += v
         return msg
 
 
@@ -203,6 +253,45 @@ def _format_summary(
         out.append(f"  well-formed rate:  {well_formed:.1%}")
     out.append(f"  breakdown:         {dict(counter.tool_calls_known)}")
     out.append("")
+    if counter.usage_totals:
+        out.append("── token usage ──")
+        out.append(f"  calls reporting usage: {counter.usage_calls_with_data}/{len(counter.records)}")
+        for k in sorted(counter.usage_totals):
+            v = counter.usage_totals[k]
+            out.append(f"  {k:32s} {v:>12,}")
+        # Derived: input/output ratio if both present
+        in_tok = (counter.usage_totals.get('input_tokens', 0)
+                  + counter.usage_totals.get('prompt_tokens', 0))
+        out_tok = (counter.usage_totals.get('output_tokens', 0)
+                   + counter.usage_totals.get('completion_tokens', 0))
+        if in_tok and out_tok:
+            out.append(f"  input/output ratio:              {in_tok / out_tok:>11.1f}:1")
+        # Cache-hit rate (Anthropic)
+        cache_read = counter.usage_totals.get('cache_read_input_tokens', 0)
+        cache_create = counter.usage_totals.get('cache_creation_input_tokens', 0)
+        if cache_read or cache_create:
+            cached = cache_read
+            uncached = in_tok - cache_read  # fresh input
+            if in_tok:
+                out.append(f"  cache hit rate (of input):       {100 * cached / in_tok:>11.1f}%")
+            out.append(f"  cache writes (fresh-cached):    {cache_create:>12,}")
+        out.append("")
+    if counter.timings_totals:
+        out.append("── server-reported timings (llama.cpp) ──")
+        prompt_ms = counter.timings_totals.get('prompt_ms', 0)
+        predicted_ms = counter.timings_totals.get('predicted_ms', 0)
+        total_server_ms = prompt_ms + predicted_ms
+        out.append(f"  calls reporting timings: {counter.timings_calls_with_data}/{len(counter.records)}")
+        if prompt_ms:
+            out.append(f"  prompt processing total:    {prompt_ms / 1000:>11,.1f} s")
+        if predicted_ms:
+            out.append(f"  generation total:           {predicted_ms / 1000:>11,.1f} s")
+        if total_server_ms:
+            out.append(f"  prompt / (prompt+gen):       {100 * prompt_ms / total_server_ms:>11.1f}%")
+        for k in ('prompt_n', 'predicted_n'):
+            if k in counter.timings_totals:
+                out.append(f"  {k:32s} {counter.timings_totals[k]:>12,.0f}")
+        out.append("")
     out.append("── findings ──")
     out.append(f"  raw:               {len(findings)}")
     out.append(f"  kept:              {len(kept)}")
@@ -233,6 +322,7 @@ async def _run_one(
     base_url: str,
     model: str,
     profile_name: str,
+    concurrency: int = 1,
 ) -> dict[str, Any]:
     name = target["name"]
     out_dir = _OUTPUT_ROOT / name
@@ -240,7 +330,8 @@ async def _run_one(
 
     log = _Logger(out_dir / "run.log")
     try:
-        repo_path = _EVAL_ROOT / name
+        # A target may point at an absolute repo path; default to eval_targets/<name>.
+        repo_path = Path(target["repo"]).resolve() if target.get("repo") else _EVAL_ROOT / name
         if not repo_path.is_dir():
             log(f"SKIP {name}: not cloned at {repo_path}")
             return {"name": name, "status": "skipped"}
@@ -253,6 +344,7 @@ async def _run_one(
         log(f"section budget:     {target['section_budget']} turns/file")
         log(f"proofreader budget: {target['proofreader_budget']}")
         log(f"max files:          {target['max_files']}")
+        log(f"concurrency:        {concurrency}")
         log(f"model:              {model}  (profile: {profile_name})")
 
         inner = OpenAICompatProvider(base_url=base_url, api_key="local")
@@ -276,6 +368,7 @@ async def _run_one(
             proofreader_recipe=_recipe("proofreader", target["proofreader_budget"]),
             max_files=target["max_files"],
             progress=log,
+            concurrency=concurrency,
         )
         elapsed = time.perf_counter() - t0
 
@@ -316,6 +409,10 @@ async def _run_one(
                         "tool_calls_known": dict(counter.tool_calls_known),
                         "tool_calls_unknown": counter.tool_calls_unknown,
                         "turn_latencies_ms": counter.turn_latencies_ms,
+                        "usage_totals": dict(counter.usage_totals),
+                        "timings_totals": dict(counter.timings_totals),
+                        "usage_calls_with_data": counter.usage_calls_with_data,
+                        "timings_calls_with_data": counter.timings_calls_with_data,
                     },
                     "calls": recorder.records,
                     "findings_raw": [f.model_dump(mode="json") for f in findings],
@@ -385,14 +482,29 @@ async def main(argv: list[str] | None = None) -> int:
             + ",".join(t["name"] for t in TARGETS)
         ),
     )
+    p.add_argument(
+        "--concurrency",
+        type=int,
+        default=1,
+        help=(
+            "How many sections (and verdicts) to keep in flight against the "
+            "provider at once. 1 (default) preserves the original serial "
+            "behaviour and is the right choice for llama.cpp. Bump to 4-16 "
+            "against vLLM/TGI to use continuous batching. Each concurrent "
+            "slot holds one outstanding HTTP request to the inference server."
+        ),
+    )
     args = p.parse_args(argv)
+    if args.concurrency < 1:
+        p.error("--concurrency must be at least 1")
     selected = set(args.targets.split(","))
 
     _OUTPUT_ROOT.mkdir(parents=True, exist_ok=True)
-    print(f"output dir: {_OUTPUT_ROOT}", flush=True)
-    print(f"base_url:   {args.base_url}", flush=True)
-    print(f"model:      {args.model}  (profile: {args.profile})", flush=True)
-    print(f"targets:    {sorted(selected)}", flush=True)
+    print(f"output dir:  {_OUTPUT_ROOT}", flush=True)
+    print(f"base_url:    {args.base_url}", flush=True)
+    print(f"model:       {args.model}  (profile: {args.profile})", flush=True)
+    print(f"targets:     {sorted(selected)}", flush=True)
+    print(f"concurrency: {args.concurrency}", flush=True)
     print("", flush=True)
 
     results: list[dict[str, Any]] = []
@@ -404,6 +516,7 @@ async def main(argv: list[str] | None = None) -> int:
             base_url=args.base_url,
             model=args.model,
             profile_name=args.profile,
+            concurrency=args.concurrency,
         )
         results.append(result)
         # Write the index incrementally so partial runs are still useful.

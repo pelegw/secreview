@@ -10,7 +10,7 @@ import httpx
 import pytest
 import respx
 
-from secreview.cli import _parse_args, main
+from secreview.cli import _parse_args, _print_summary, main
 from secreview.config import RunConfig, load_config
 
 
@@ -188,7 +188,10 @@ def test_cli_end_to_end_writes_sarif(
     sarif_doc = json.loads(sarif_path.read_text(encoding="utf-8"))
     assert sarif_doc["version"] == "2.1.0"
     [result] = sarif_doc["runs"][0]["results"]
-    assert result["ruleId"] == "sql-injection"
+    # A legacy free-form kind ("sql-injection") is resolved to its CWE, which
+    # becomes the SARIF ruleId; the CWE is surfaced in properties too.
+    assert result["ruleId"] == "CWE-89"
+    assert result["properties"]["cwe"] == "CWE-89"
 
 
 def test_cli_repo_must_be_dir(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
@@ -208,3 +211,25 @@ def test_cli_config_missing(tmp_path: Path, capsys: pytest.CaptureFixture) -> No
     assert rc == 2
     captured = capsys.readouterr()
     assert "config" in captured.err.lower()
+
+
+def _mini_finding(sev):
+    import hashlib
+    from secreview.models import Finding, Severity
+    return Finding(
+        path="a.py", line_start=1, line_end=1, evidence="x",
+        evidence_sha256=hashlib.sha256(b"x").hexdigest(),
+        severity=Severity(sev), kind="k", title="t", description="d",
+    )
+
+
+def test_summary_reports_hidden_informational(capsys: pytest.CaptureFixture) -> None:
+    _print_summary([_mini_finding("high")], dropped=0, hidden_informational=3)
+    out = capsys.readouterr().out
+    assert "3 informational finding(s) hidden" in out
+
+
+def test_summary_no_hidden_line_when_zero(capsys: pytest.CaptureFixture) -> None:
+    _print_summary([_mini_finding("high")], dropped=0, hidden_informational=0)
+    out = capsys.readouterr().out
+    assert "informational finding(s) hidden" not in out

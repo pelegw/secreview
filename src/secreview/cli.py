@@ -104,11 +104,15 @@ async def _run(
         progress=progress,
     )
 
-    kept = [
-        f
-        for f in kept_findings(findings)
-        if f.severity.at_least(cfg.output.min_severity)
-    ]
+    materialized = kept_findings(findings)
+    min_sev = cfg.output.min_severity
+    kept = [f for f in materialized if f.severity.at_least(min_sev)]
+    # Informational findings the threshold is hiding (opt-in to view).
+    hidden_informational = sum(
+        1
+        for f in materialized
+        if f.severity == Severity.INFORMATIONAL and not f.severity.at_least(min_sev)
+    )
 
     sarif_path = sarif_override or (
         Path(cfg.output.sarif) if cfg.output.sarif else None
@@ -117,7 +121,11 @@ async def _run(
         sarif_path.write_text(json.dumps(emit_sarif(kept), indent=2), encoding="utf-8")
         print(f"wrote SARIF: {sarif_path}")
 
-    _print_summary(kept, dropped=len(findings) - len(kept))
+    _print_summary(
+        kept,
+        dropped=len(findings) - len(kept),
+        hidden_informational=hidden_informational,
+    )
     # Non-zero exit when findings remain — useful in CI.
     return 1 if kept else 0
 
@@ -147,13 +155,26 @@ def _build_provider(cfg: InferenceConfig) -> Provider:
     raise ValueError(f"unknown provider: {cfg.provider!r}")
 
 
-def _print_summary(kept: list[Finding], dropped: int) -> None:
+def _print_summary(
+    kept: list[Finding], dropped: int, hidden_informational: int = 0
+) -> None:
     by_sev: dict[Severity, int] = {s: 0 for s in Severity}
     for f in kept:
         by_sev[f.severity] += 1
     print()
     print(f"=== summary: {len(kept)} finding(s) kept, {dropped} dropped ===")
-    for sev in [Severity.CRITICAL, Severity.HIGH, Severity.MEDIUM, Severity.LOW]:
+    if hidden_informational:
+        print(
+            f"  ({hidden_informational} informational finding(s) hidden — "
+            f"set min_severity=informational to show)"
+        )
+    for sev in [
+        Severity.CRITICAL,
+        Severity.HIGH,
+        Severity.MEDIUM,
+        Severity.LOW,
+        Severity.INFORMATIONAL,
+    ]:
         if by_sev[sev]:
             print(f"  {sev.value:>8}: {by_sev[sev]}")
     if not kept:

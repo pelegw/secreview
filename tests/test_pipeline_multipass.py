@@ -217,6 +217,124 @@ async def test_multipass_enumerates_smallest_first(tmp_path: Path) -> None:
     assert files == ["small.py", "medium.py", "big.py"]
 
 
+class TrivialProvider:
+    """Returns 'no findings, done' on every call. Reentrant-safe — no shared
+    state across concurrent calls — so it's a faithful stand-in for an
+    inference server that handles many concurrent requests."""
+
+    def __init__(self) -> None:
+        self.call_count = 0
+
+    async def complete(self, **_: Any) -> Message:
+        # Atomic in asyncio (runs between await points)
+        self.call_count += 1
+        return Message(role="assistant", content="no findings, done")
+
+
+async def test_multipass_concurrency_equivalent_to_serial(tmp_repo: Path) -> None:
+    """With a reentrant provider, concurrency=4 produces the same number of
+    findings as concurrency=1 (both should be 0 on a 'no findings, done'
+    script). Also verifies the new code path doesn't error out — exercises
+    the asyncio.gather + Semaphore wiring end to end."""
+    scope = Scope.from_patterns(include=["**/*.py"])
+
+    p1 = TrivialProvider()
+    serial = await run_multipass_review(
+        repo_root=tmp_repo,
+        provider=p1,
+        reviewer_model="r",
+        reviewer_profile=_PROFILE,
+        proofreader_model="p",
+        proofreader_profile=_PROFILE,
+        scope=scope,
+        concurrency=1,
+    )
+
+    p4 = TrivialProvider()
+    parallel = await run_multipass_review(
+        repo_root=tmp_repo,
+        provider=p4,
+        reviewer_model="r",
+        reviewer_profile=_PROFILE,
+        proofreader_model="p",
+        proofreader_profile=_PROFILE,
+        scope=scope,
+        concurrency=4,
+    )
+
+    assert len(serial) == len(parallel) == 0
+    # The provider should have been called the same number of times in
+    # both modes — concurrency changes scheduling, not workload.
+    assert p1.call_count == p4.call_count
+
+
+async def test_multipass_concurrency_with_findings(tmp_repo: Path) -> None:
+    """Each in-scope file's reviewer emits exactly one finding, then we run
+    the proofreader at concurrency=4. Verifies the per-section local sink
+    correctly merges into the global sink under fanout, and that proofreader
+    verdicts are written back onto the right Finding objects."""
+    scope = Scope.from_patterns(include=["config.py", "db.py"])
+
+    finding_for = {
+        "config.py": {
+            "path": "config.py", "line_start": 1, "line_end": 2,
+            "severity": "low", "kind": "hardcoded-secret",
+            "title": "secret", "description": "...",
+        },
+        "db.py": {
+            "path": "db.py", "line_start": 14, "line_end": 19,
+            "severity": "high", "kind": "sql-injection",
+            "title": "sqli", "description": "...",
+        },
+    }
+
+    class PerFileProvider:
+        """Discriminates reviewer-vs-proofreader by which tools are in the
+        kwargs (record_finding only exists in reviewer's toolbox,
+        submit_verdict only in proofreader's). For reviewers, looks at the
+        embedded file_path in the user prompt and emits the matching
+        finding on first call, then 'done'. For proofreaders, returns
+        accept. Order-independent — safe under concurrency."""
+
+        def __init__(self) -> None:
+            self._reviewer_call_counts: dict[str, int] = {}
+
+        async def complete(self, **kwargs: Any) -> Message:
+            tool_names = {t.name for t in kwargs["tools"]}
+            if "submit_verdict" in tool_names:
+                # Proofreader stage.
+                return _call(
+                    "submit_verdict",
+                    {"verdict": "accept", "reason": "ok"},
+                )
+            # Reviewer stage: route by file_path string in the user msg.
+            user = next(m for m in kwargs["messages"] if m.role == "user")
+            text = user.content or ""
+            for path in finding_for:
+                if f"Path: {path}" in text:
+                    n = self._reviewer_call_counts.get(path, 0)
+                    self._reviewer_call_counts[path] = n + 1
+                    if n == 0:
+                        return _call("record_finding", finding_for[path])
+                    return _text("done")
+            # Out-of-scope file — just say done.
+            return _text("done")
+
+    findings = await run_multipass_review(
+        repo_root=tmp_repo,
+        provider=PerFileProvider(),
+        reviewer_model="r",
+        reviewer_profile=_PROFILE,
+        proofreader_model="p",
+        proofreader_profile=_PROFILE,
+        scope=scope,
+        concurrency=4,
+    )
+    assert len(findings) == 2
+    assert sorted(f.path for f in findings) == ["config.py", "db.py"]
+    assert all(f.proofread_verdict == "accept" for f in findings)
+
+
 async def test_multipass_dedupes_same_finding_across_files(
     tmp_repo: Path,
 ) -> None:

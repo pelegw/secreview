@@ -10,16 +10,19 @@ from __future__ import annotations
 from typing import Any
 
 from .. import __version__
+from ..cwe import FAMILIES, cwe_name
 from ..models import Finding, Severity
 
 # Severity → SARIF `level`. SARIF distinguishes only four levels; we collapse
 # critical and high together into "error" but preserve the actual severity in
-# `properties.severity` for tools that want it back.
+# `properties.severity` for tools that want it back. `informational` maps to
+# "none" — SARIF's level for a result that isn't a problem in the current code.
 _LEVEL_FOR: dict[Severity, str] = {
     Severity.CRITICAL: "error",
     Severity.HIGH: "error",
     Severity.MEDIUM: "warning",
     Severity.LOW: "note",
+    Severity.INFORMATIONAL: "none",
 }
 
 
@@ -30,22 +33,38 @@ def emit_sarif(findings: list[Finding]) -> dict[str, Any]:
     results: list[dict[str, Any]] = []
 
     for f in findings:
-        idx = rule_index.get(f.kind)
+        # Prefer the CWE id as the rule key; fall back to the free-form kind.
+        rule_id = f.cwe if (f.cwe and f.cwe != "CWE-NONE") else f.kind
+        rule_name = cwe_name(f.cwe) if (f.cwe and f.cwe != "CWE-NONE") else f.kind
+        idx = rule_index.get(rule_id)
         if idx is None:
             idx = len(rules)
-            rule_index[f.kind] = idx
+            rule_index[rule_id] = idx
             rules.append(
                 {
-                    "id": f.kind,
-                    "name": f.kind,
-                    "shortDescription": {"text": f.kind.replace("-", " ")},
+                    "id": rule_id,
+                    "name": rule_name,
+                    "shortDescription": {"text": rule_name},
                     "defaultConfiguration": {"level": _LEVEL_FOR[f.severity]},
                 }
             )
 
+        props: dict[str, Any] = {
+            "severity": f.severity.value,
+            "evidenceSha256": f.evidence_sha256,
+            # Surface proofreader trace so the team can audit downgrades.
+            "proofreadVerdict": f.proofread_verdict,
+            "proofreadReason": f.proofread_reason,
+        }
+        if f.cwe:
+            props["cwe"] = f.cwe
+            props["cweFamily"] = f.cwe_family
+            props["cweFamilyName"] = FAMILIES.get(f.cwe_family, "")
+        if f.possible_duplicate_of:
+            props["possibleDuplicateOf"] = f.possible_duplicate_of
         results.append(
             {
-                "ruleId": f.kind,
+                "ruleId": rule_id,
                 "ruleIndex": idx,
                 "level": _LEVEL_FOR[f.severity],
                 "message": {"text": f"{f.title}: {f.description}"},
@@ -61,13 +80,7 @@ def emit_sarif(findings: list[Finding]) -> dict[str, Any]:
                         }
                     }
                 ],
-                "properties": {
-                    "severity": f.severity.value,
-                    "evidenceSha256": f.evidence_sha256,
-                    # Surface proofreader trace so the team can audit downgrades.
-                    "proofreadVerdict": f.proofread_verdict,
-                    "proofreadReason": f.proofread_reason,
-                },
+                "properties": props,
             }
         )
 

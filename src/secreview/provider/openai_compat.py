@@ -86,7 +86,23 @@ class OpenAICompatProvider:
         if not resp.choices:
             raise ProviderError("inference server returned no choices")
         choice = resp.choices[0]
-        return _from_openai_message(choice.message)
+        msg = _from_openai_message(choice.message)
+        # Capture token usage if the server reported it.
+        if resp.usage is not None:
+            msg.usage = resp.usage.model_dump(exclude_none=True)
+        # llama.cpp's chat-completions endpoint adds a non-standard
+        # `timings` field with prompt_ms / predicted_ms. The openai SDK
+        # passes unknown fields through via `model_extra`.
+        extras = getattr(resp, "model_extra", None) or {}
+        timings = extras.get("timings") if isinstance(extras, dict) else None
+        if timings is None:
+            timings = getattr(resp, "timings", None)
+        if timings is not None:
+            # Ensure JSON-serialisable (could be a pydantic object).
+            if hasattr(timings, "model_dump"):
+                timings = timings.model_dump(exclude_none=True)
+            msg.timings = timings
+        return msg
 
 
 def _to_openai_message(m: Message, profile: ProfileConfig) -> dict[str, Any]:

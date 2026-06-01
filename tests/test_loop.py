@@ -378,6 +378,34 @@ async def test_terminator_error_does_not_exit_loop(fixture_repo: Path) -> None:
     assert holder[0].verdict == "accept"
 
 
+async def test_submit_verdict_corrected_kind(fixture_repo: Path) -> None:
+    """corrected_kind canonicalizes aliases and is captured on the VerdictWrite."""
+    from secreview.models import VerdictWrite
+    from secreview.tools import SubmitVerdict
+
+    holder: list[VerdictWrite] = []
+    tool = SubmitVerdict(holder)
+    await tool.call(
+        verdict="accept", reason="real but mislabeled",
+        corrected_kind="broken-authz",  # alias
+    )
+    assert holder[0].corrected_kind == "broken-access-control"
+
+
+async def test_submit_verdict_rejects_unknown_kind(fixture_repo: Path) -> None:
+    """An invented kind not in the closed vocabulary is a tool error, so the
+    model can't smuggle a novel label past the schema."""
+    from secreview.models import VerdictWrite
+    from secreview.tools import SubmitVerdict
+    from secreview.tools.base import ToolError
+
+    holder: list[VerdictWrite] = []
+    tool = SubmitVerdict(holder)
+    with pytest.raises(ToolError):
+        await tool.call(verdict="accept", reason="r", corrected_kind="totally-made-up")
+    assert holder == []
+
+
 async def test_runaway_loop_detected_and_terminated(fixture_repo: Path) -> None:
     """If the model emits identical (tool, args) repeatedly, the loop guard
     should terminate the section after _LOOP_DUPLICATE_THRESHOLD repetitions —

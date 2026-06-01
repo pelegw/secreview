@@ -117,7 +117,18 @@ class AnthropicProvider:
         except anthropic.APIError as exc:
             raise ProviderError(f"Anthropic API error: {exc}") from exc
 
-        return _from_anthropic_response(resp)
+        msg = _from_anthropic_response(resp)
+        # Anthropic returns usage with input_tokens, output_tokens, and
+        # (when caching is in play) cache_creation_input_tokens and
+        # cache_read_input_tokens. Capture all of them.
+        usage = getattr(resp, "usage", None)
+        if usage is not None:
+            if hasattr(usage, "model_dump"):
+                msg.usage = usage.model_dump(exclude_none=True)
+            elif isinstance(usage, dict):
+                msg.usage = dict(usage)
+        # Anthropic does not expose request-side timing; leave timings None.
+        return msg
 
 
 # ----------------------------- request translation ----------------------------- #

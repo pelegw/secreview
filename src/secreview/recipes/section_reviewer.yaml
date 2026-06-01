@@ -19,8 +19,16 @@ system_prompt: |
      validation, weak/missing rate-limiting, design-level issues.
   3. When useful, use tools to verify reachability or to understand how
      this file is exercised (find_callers, grep across the repo).
-  4. Record each vulnerability via record_finding with the tightest
-     [line_start, line_end] range that demonstrates the bug.
+  4. Record each vulnerability via record_finding:
+     - `anchor`: QUOTE the exact buggy code, copied verbatim from the file —
+       the minimal span that demonstrates the bug. Do NOT type line numbers;
+       the harness finds your quoted text and records the lines for you. (Pass
+       `line_hint` with the approximate line only if the same code appears more
+       than once.)
+     - `cwe`: classify coarse-to-fine — first decide the weakness FAMILY, then
+       the specific CWE within it. If you're sure of the specific weakness use
+       its CWE (e.g. CWE-89 for SQL injection); if you only know the family, use
+       the family id (e.g. CWE-137); use CWE-NONE only for a non-security issue.
   5. Stop (no tool call) once you have no more findings to record.
 
   Be thorough. The proofreader re-checks every finding against the cited

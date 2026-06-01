@@ -208,6 +208,49 @@ async def test_end_to_end_with_tool_call(tmp_path: Any) -> None:
 
 
 @respx.mock
+async def test_usage_and_timings_captured(tmp_path: Any) -> None:
+    """Server-reported usage stats AND llama.cpp's non-standard `timings`
+    field both come back on the returned Message."""
+    respx.post(_ENDPOINT).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "x",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "m",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "done"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 123, "completion_tokens": 7, "total_tokens": 130},
+                # llama.cpp-specific extension — passes through model_extra.
+                "timings": {
+                    "prompt_n": 123,
+                    "prompt_ms": 456.5,
+                    "predicted_n": 7,
+                    "predicted_ms": 1200.0,
+                },
+            },
+        )
+    )
+    p = OpenAICompatProvider(base_url=_BASE_URL, api_key="local")
+    out = await p.complete(
+        model="m", profile=_PROFILE, messages=[Message(role="user", content="x")], tools=[]
+    )
+    assert out.usage == {"prompt_tokens": 123, "completion_tokens": 7, "total_tokens": 130}
+    assert out.timings == {
+        "prompt_n": 123,
+        "prompt_ms": 456.5,
+        "predicted_n": 7,
+        "predicted_ms": 1200.0,
+    }
+
+
+@respx.mock
 async def test_end_to_end_text_response(tmp_path: Any) -> None:
     respx.post(_ENDPOINT).mock(
         return_value=httpx.Response(

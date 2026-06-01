@@ -300,6 +300,46 @@ async def test_end_to_end_tool_call(tmp_path: Any) -> None:
 
 
 @respx.mock
+async def test_anthropic_usage_captured(tmp_path: Any) -> None:
+    """Anthropic's usage block (with cache_read/creation when caching) lands on Message.usage."""
+    respx.post(_ENDPOINT).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": "msg_test",
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "text", "text": "ok"}],
+                "model": "claude-opus-4-7",
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "usage": {
+                    "input_tokens": 1500,
+                    "output_tokens": 12,
+                    "cache_read_input_tokens": 1200,
+                    "cache_creation_input_tokens": 300,
+                },
+            },
+        )
+    )
+    p = AnthropicProvider(base_url=_BASE, api_key="sk-test")
+    out = await p.complete(
+        model="claude-opus-4-7",
+        profile=_PROFILE,
+        messages=[Message(role="user", content="x")],
+        tools=[],
+    )
+    assert out.usage == {
+        "input_tokens": 1500,
+        "output_tokens": 12,
+        "cache_read_input_tokens": 1200,
+        "cache_creation_input_tokens": 300,
+    }
+    # Anthropic doesn't expose timings.
+    assert out.timings is None
+
+
+@respx.mock
 async def test_end_to_end_text_response(tmp_path: Any) -> None:
     respx.post(_ENDPOINT).mock(
         return_value=httpx.Response(200, json=_api_response(text="done"))

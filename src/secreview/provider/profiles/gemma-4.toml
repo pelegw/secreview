@@ -1,0 +1,35 @@
+# Gemma 4 26B-A4B (4B active params from a 26B MoE).
+# Native OpenAI-style tool calling via llama.cpp's chat-completions endpoint.
+#
+# Token budget rationale:
+#   max_completion_tokens = 4096 — matches the Qwen profile. The earlier
+#   16K setting caused Gemma to over-enumerate on small canonical lab
+#   files (~5-15 lines), spending the whole section budget on attack-
+#   vector prose. 4K is enough for a few-paragraph reasoning + a tool
+#   call; if the model needs more, that's a signal to break the work
+#   into multiple turns rather than to issue one huge response.
+
+name = "gemma-4"
+tool_call_style = "native_json"
+temperature = 0.0
+max_completion_tokens = 4096
+stop_tokens = []
+inject_tool_schema_in_system = false
+system_prompt_extra = """
+You are an expert security code reviewer. Be concise — both in reasoning
+and in output.
+
+Reasoning discipline:
+- Don't re-verify the same hypothesis more than once. If the cited code
+  shows the bug pattern, record the finding and move on.
+- Don't enumerate possible attacks at length. Identify the bug, cite the
+  line range, write a one-paragraph description, record_finding.
+- If you've already inspected a file or function, don't re-read it unless
+  you have a specific new question.
+- When you have no further findings to add, stop (no tool call).
+
+Output format:
+- Prefer recording findings via record_finding rather than describing
+  them in prose. The tool is the deliverable; commentary is overhead.
+- Use the tightest [line_start, line_end] range that demonstrates the bug.
+"""

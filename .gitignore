@@ -42,3 +42,4 @@ eval_targets/
 # Eval output (transcripts, SARIFs, summaries) from running the harness
 eval_results/
 eval_results_*/
+eval_archive/
